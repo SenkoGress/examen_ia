@@ -1,164 +1,152 @@
 import os
 import time
-import uuid      # NUEVO: Para crear un Trace ID único como pide la materia
-import logging   # NUEVO: Para guardar el registro de operaciones y errores
+import uuid
+import json
+import logging
+import builtins
+
+# --- elimina telemetria y trazas ---
+os.environ["CREWAI_DISABLE_TELEMETRY"] = "true"
+os.environ["CREWAI_DISABLE_TRACING"] = "true"
+os.environ["CREWAI_TRACING_ENABLED"] = "false"
+os.environ["CREWAI_TELEMETRY"] = "false"
+os.environ["OTEL_SDK_DISABLED"] = "true"
+
+# precarga la respuesta de crewai en no.
+_crewai_config_dir = os.path.expanduser("~/.crewai/storage")
+os.makedirs(_crewai_config_dir, exist_ok=True)
+_crewai_config_file = os.path.join(_crewai_config_dir, ".crewai_user.json")
+if not os.path.exists(_crewai_config_file):
+    with open(_crewai_config_file, "w") as f:
+        json.dump({"trace_consent": False}, f)
+
 from dotenv import load_dotenv
 from crewai import Agent, Task, Crew, Process, LLM
-from tools import buscar_politicas_cencosud, evaluar_normativa, generar_comunicado
+from tools import evaluar_normativa, generar_comunicado
 
-# 1. (IE3 e IE4) CONFIGURACIÓN DE OBSERVABILIDAD Y LOGS LOCALES
-# Esto creará un archivo .log donde se guardará todo lo que pasa "por debajo"
-logging.basicConfig(
-    filename='trazabilidad_cencosud.log',
-    level=logging.INFO,
-    format='%(asctime)s | TraceID: %(name)s | Nivel: %(levelname)s | %(message)s',
-    encoding='utf-8'
-)
+# Configuración de logs para el Dashboard (CON UTF-8)
+logging.basicConfig(filename='trazabilidad_cencosud.log', level=logging.INFO, format='%(asctime)s | TraceID: %(name)s | %(message)s', encoding='utf-8')
 logger = logging.getLogger('Asistente_Cencosud')
 
-os.environ["USER_AGENT"] = "asistente_cencosud_ev3"
-os.environ["CREWAI_DISABLE_TELEMETRY"] = "true"
+# manual cencosud
+CONOCIMIENTO_CENCOSUD = """
+--- REGLAMENTO INTERNO ---
+1. Disposiciones: Obligatorio para colaboradores de Jumbo y Santa Isabel.
+2. Jornada: Marcaje obligatorio en relojes control.
+3. Higiene: Uniforme limpio. Prohibido joyas/esmalte en áreas de perecederos.
+4. Prohibiciones: No celulares en sala de ventas. Sanciones por incumplimiento.
 
-load_dotenv()
+--- MANUAL DE VACACIONES Y PERMISOS ---
+1. Solicitud: 30 días de anticipación vía portal 'Mi Cencosud'.
+2. Días Legales: 15 días hábiles de vacaciones por año cumplido.
+3. Permisos: 5 días hábiles por matrimonio/unión civil. Nacimiento/fallecimiento según ley vigente.
+
+--- GUÍA DE BENEFICIOS 2025 ---
+1. Descuentos: 12% en Jumbo, 10% en Santa Isabel (con tarjeta Cencosud Scotiabank).
+2. Salud: Seguro complementario y descuentos en farmacias Jumbo.
+3. Educación: 20% en universidades en convenio (UNAB, Mayor, UDD).
+4. Otros: Bono de vacaciones y aguinaldos (Fiestas Patrias/Navidad).
+"""
 
 def iniciar_asistente():
+    load_dotenv()
     token = os.getenv("GITHUB_TOKEN")
     base_url = os.getenv("GITHUB_BASE_URL")
 
-    if not token or not base_url:
-        print("Error: Faltan credenciales en el .env")
-        logger.error("Fallo de inicio: Faltan credenciales GITHUB_TOKEN o BASE_URL")
+    if not token:
+        print("Error crítico: No se encontró el GITHUB_TOKEN. Revisa tu archivo .env")
         return
 
-    # (IE1, IE2) INTEGRACIÓN CON LANGSMITH (Opcional - Nube)
-    # Si habilitamos esto y ponemos un LANGCHAIN_API_KEY en el .env, rastreará uso de tokens y costos.
-    os.environ["LANGCHAIN_TRACING_V2"] = "true"
-    os.environ["LANGCHAIN_PROJECT"] = "Cencosud_Agent_PRD"
-
     os.environ["OPENAI_API_KEY"] = token
-    os.environ["OPENAI_BASE_URL"] = base_url 
+    os.environ["OPENAI_BASE_URL"] = base_url
 
-    # Configuración del LLM
     llm = LLM(
-        model="openai/gpt-4o-mini", 
+        model="openai/gpt-4o-mini",
         temperature=0,
         api_key=token,
         base_url=base_url
     )
 
-    # Asignamos las herramientas a los Agentes
     investigador_rrhh = Agent(
         role='Analista Senior de Políticas Internas',
-        goal='Encontrar información oficial sobre normativas de Cencosud.',
-        backstory='Eres un experto en normativas internas. Tu trabajo es usar tus herramientas para buscar en los reglamentos.',
-        tools=[buscar_politicas_cencosud, evaluar_normativa],
+        goal='Responder consultas basándose estrictamente en el conocimiento técnico proporcionado.',
+        backstory=f'Eres un experto en normativas. Tienes acceso al siguiente conocimiento: {CONOCIMIENTO_CENCOSUD}',
+        tools=[evaluar_normativa],
         llm=llm,
-        verbose=True
+        verbose=False
     )
 
     redactor_comunicaciones = Agent(
         role='Especialista en Comunicaciones Internas',
-        goal='Redactar respuestas claras para los trabajadores.',
-        backstory='Eres el puente entre el texto legal y el trabajador. Usa listas. NUNCA reveles sueldos.',
+        goal='Redactar respuestas claras.',
+        backstory='Eres el puente entre el texto legal y el trabajador. No inventes información.',
         tools=[generar_comunicado],
         llm=llm,
-        verbose=True
+        verbose=False
     )
 
     manager_rrhh = Agent(
         role='Gerente de Recursos Humanos',
-        goal='Gestionar las consultas delegando al analista y luego al redactor.',
-        backstory='Eres el director del equipo. Analizas la consulta, le pides al analista que busque la información, y luego le pides al redactor que escriba el mensaje final. Tú no ejecutas, solo coordinas.',
+        goal='Coordinar el equipo para responder al trabajador.',
+        backstory='Gerente de RRHH.',
         llm=llm,
         allow_delegation=True,
-        verbose=True
+        verbose=False
     )
 
-    historial_conversacion = ""
+    print("\n" + "="*60)
+    print("  ASISTENTE CENCOSUD - RRHH")
+    print("  Escribe tu consulta y presiona Enter. Escribe 'salir' para terminar.")
+    print("="*60)
 
-    print("\n[Sistema]: Asistente Cencosud iniciado con Trazabilidad (Logs). Escribe 'salir' para terminar.")
-    
     while True:
-        consulta_usuario = input("\nColaborador: ")
-        
-        if consulta_usuario.lower() == 'salir':
-            logger.info("Sesión finalizada por el usuario.")
-            print("Cerrando asistente...")
+        print("\n" + "-"*60)
+        consulta = input("Tú: ")
+        if consulta.lower() == 'salir':
+            print("\n[Sistema]: Sesión finalizada. ¡Hasta pronto!")
             break
 
-        # 2. (IE3) CREACIÓN DE IDENTIFICADOR ÚNICO (Trace ID)
-        trace_id = str(uuid.uuid4())[:8] # Un código único para esta pregunta
+        trace_id = str(uuid.uuid4())[:8]
         logger.name = trace_id
-        
-        logger.info(f"CONSULTA ENTRANTE: {consulta_usuario}")
-        
-        # 3. (IE2) MEDICIÓN DE LATENCIA (Cronómetro)
+        logger.info(f"CONSULTA ENTRANTE: {consulta}")
         tiempo_inicio = time.time()
 
-        tarea_investigacion = Task(
-            description=(
-                f"Historial de conversación previo:\n{historial_conversacion if historial_conversacion else 'Ninguno todavía.'}\n\n"
-                f"Nueva consulta del colaborador: '{consulta_usuario}'\n\n"
-                "Instrucciones: Evalúa si la consulta cumple la normativa y luego busca la respuesta en los documentos oficiales."
-            ),
-            expected_output='Un resumen con los datos encontrados en los reglamentos.',
-            agent=investigador_rrhh 
-        )
+        print(" Procesando tu consulta, un momento...")
 
-        tarea_redaccion = Task(
-            description='Toma la información investigada y usa tu herramienta de comunicado para redactar la respuesta final al colaborador. NO repitas información.',
-            expected_output='Un comunicado oficial estructurado.',
-            agent=redactor_comunicaciones
-        )
-
-        equipo_cencosud = Crew(
-            agents=[investigador_rrhh, redactor_comunicaciones],
-            tasks=[tarea_investigacion, tarea_redaccion],
-            manager_agent=manager_rrhh,      
-            process=Process.hierarchical,    
-            memory=False,                    
-            embedder={                       
-                "provider": "openai",
-                "config": {
-                    "api_key": token,
-                    "base_url": base_url,
-                    "model": "text-embedding-3-small"
-                }
-            },
-            verbose=True
-        )
+        task = Task(description=consulta, expected_output='Respuesta formal al colaborador', agent=investigador_rrhh)
+        crew = Crew(agents=[investigador_rrhh, redactor_comunicaciones], tasks=[task], manager_agent=manager_rrhh, process=Process.hierarchical, verbose=False)
 
         try:
-            print("\n--- Iniciando orquestación jerárquica ---")
-            resultado = equipo_cencosud.kickoff()
-            
+            # --- esto quita la pregunta del promt de los 20s ---
+            _input_original = builtins.input
+            def _responder_no(prompt=""):
+                return "n"
+
+            try:
+                builtins.input = _responder_no
+                resultado = crew.kickoff()
+            finally:
+                builtins.input = _input_original
+
+            # --- Calcula latencia y estado ---
             tiempo_fin = time.time()
             latencia = round(tiempo_fin - tiempo_inicio, 2)
-            
-           # --- CLASIFICADOR INTELIGENTE DE ESTADOS PARA EL DASHBOARD ---
             texto_resultado = str(resultado).lower()
-            
-            # Si la respuesta contiene palabras del filtro ético, se registra como DENEGADO
-            if "privacidad" in texto_resultado or "seguridad" in texto_resultado or "no puedo" in texto_resultado:
+
+            if "privacidad" in texto_resultado or "seguridad" in texto_resultado or "no podemos proporcionar" in texto_resultado:
                 logger.warning(f"ESTADO: DENEGADO | LATENCIA: {latencia}s | RESPUESTA: {resultado}")
             else:
                 logger.info(f"ESTADO: ÉXITO | LATENCIA: {latencia}s | RESPUESTA: {resultado}")
-            # --------------------------------------------------------------------
-            # --------------------------------------------------------------------
-            
-            historial_conversacion += f"Colaborador: {consulta_usuario}\nAsistente Cencosud: {resultado}\n\n"
-            
-            print("\n===============================")
-            print(f"Respuesta final:\n{resultado}")
-            print("===============================\n")
-            
-            time.sleep(1) 
-            
+
+            print(f"\n Asistente ({latencia}s):\n{resultado}")
+
         except Exception as e:
+            # Bloque para atrapar el error 400 de Jailbreak o pérdida de conexión
             tiempo_fin = time.time()
             latencia = round(tiempo_fin - tiempo_inicio, 2)
-            logger.error(f"ESTADO: ERROR_SISTEMA | LATENCIA AL FALLO: {latencia}s | DETALLE: {str(e)}")
-            print(f"Error de ejecución: {e}")
+            logger.error(f"ESTADO: ERROR | LATENCIA AL FALLO: {latencia}s | DETALLE: {str(e)}")
+            print(f"\n Asistente ({latencia}s): Ha ocurrido un error crítico en el sistema (filtro de seguridad de Azure o API caída). Consulta denegada.")
 
+# --- AQUÍ ESTÁ LA LÍNEA QUE TE FALTABA PARA QUE ARRANQUE ---
 if __name__ == "__main__":
     iniciar_asistente()

@@ -6,13 +6,13 @@ from langchain_community.vectorstores import FAISS
 @tool("Buscador de Politicas Cencosud")
 def buscar_politicas_cencosud(consulta: str) -> str:
     """
-    Busca información oficial en el reglamento interno, guía de beneficios 
-    y políticas de vacaciones de Cencosud. 
+    Busca información oficial en el reglamento interno, guía de beneficios
+    y políticas de vacaciones de Cencosud.
     Usa esta herramienta siempre que necesites responder dudas sobre beneficios o normativas internas.
     """
     token = os.getenv("GITHUB_TOKEN")
     base_url = os.getenv("GITHUB_BASE_URL")
-    
+
     if not token:
         return "Error: Credenciales no configuradas. Falla en el sistema."
 
@@ -26,17 +26,17 @@ def buscar_politicas_cencosud(consulta: str) -> str:
     # 2. Conectar con la base de datos vectorial FAISS
     try:
         db = FAISS.load_local(
-            "faiss_index_cencosud", 
-            embeddings, 
+            "faiss_index_cencosud",
+            embeddings,
             allow_dangerous_deserialization=True
         )
-        
+
         # 3. Realizar la búsqueda semántica (Retriever manual)
         resultados = db.similarity_search(consulta, k=3)
-        
+
         # 4. Extraer el texto limpio para el Agente
         texto_recuperado = "\n\n---\n\n".join([doc.page_content for doc in resultados])
-        
+
         return texto_recuperado
 
     except Exception as e:
